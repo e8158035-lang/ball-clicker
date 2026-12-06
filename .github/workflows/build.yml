@@ -23,11 +23,11 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Build signed release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk BallClicker.apk
+        run: cp app/build/outputs/apk/release/app-release.apk BallClicker.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

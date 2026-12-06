@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ball Clicker</string>
-    <string name="service_desc">يعرض كرة عائمة لتحديد أماكن الضغط وينفذ الضغطات تلقائيا</string>
+    <string name="service_desc">خدمة محلية تعمل بدون إنترنت: تعرض نقطة عائمة لتحديد إحداثيات X و Y وتنفذ الضغطات تلقائيا على الشاشة.</string>
 </resources>

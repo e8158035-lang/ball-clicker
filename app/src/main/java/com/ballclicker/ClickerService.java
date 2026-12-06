@@ -3,11 +3,8 @@ package com.ballclicker;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -15,7 +12,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
-import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -24,93 +21,119 @@ import java.util.ArrayList;
 
 public class ClickerService extends AccessibilityService {
 
+    static ClickerService instance;
+
     private WindowManager wm;
-    private LinearLayout panel;
-    private View ball;
-    private TextView info;
-    private Button stopBtn;
-    private WindowManager.LayoutParams panelLp;
+    private LinearLayout dotRoot;
+    private LinearLayout bar;
+    private FrameLayout dot;
+    private TextView coords;
+    private TextView stopPill;
+    private WindowManager.LayoutParams dotLp;
     private WindowManager.LayoutParams stopLp;
 
-    private final ArrayList<int[]> points = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean running = false;
     private int index = 0;
+    private int cycles = 0;
+    private ArrayList<int[]> runPoints = new ArrayList<>();
 
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
-    }
+    private int dp(float v) { return Ui.dp(this, v); }
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
+        instance = this;
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        buildPanel();
-        buildStopButton();
+        buildDot();
+        buildStopPill();
+        setOverlayVisible(Store.overlayOn(this));
     }
 
-    private void buildPanel() {
-        panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
+    // ---------------------------------------------------------------- UI
 
-        ball = new View(this);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL);
-        g.setColor(Color.argb(190, 255, 0, 0));
-        g.setStroke(dp(3), Color.WHITE);
-        ball.setBackground(g);
-        panel.addView(ball, new LinearLayout.LayoutParams(dp(56), dp(56)));
+    private void buildDot() {
+        dotRoot = new LinearLayout(this);
+        dotRoot.setOrientation(LinearLayout.VERTICAL);
+        dotRoot.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        info = new TextView(this);
-        info.setTextColor(Color.WHITE);
-        info.setBackgroundColor(Color.argb(190, 0, 0, 0));
-        info.setTextSize(12);
-        info.setGravity(Gravity.CENTER);
-        info.setPadding(dp(6), dp(2), dp(6), dp(2));
-        panel.addView(info);
+        coords = Ui.label(this, "", 11, Ui.WHITE, true);
+        coords.setBackground(Ui.box(this, Ui.BLACK, Ui.WHITE, 1, 10));
+        coords.setPadding(dp(9), dp(3), dp(9), dp(3));
+        dotRoot.addView(coords);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(makeButton("سجّل", new View.OnClickListener() {
+        dot = new FrameLayout(this);
+        dot.setBackground(Ui.oval(this, Ui.WHITE, Ui.BLACK, 2));
+        View center = new View(this);
+        center.setBackground(Ui.oval(this, Ui.BLACK, Ui.BLACK, 0));
+        dot.addView(center, new FrameLayout.LayoutParams(dp(6), dp(6), Gravity.CENTER));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        dlp.topMargin = dp(4);
+        dotRoot.addView(dot, dlp);
+
+        bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackground(Ui.box(this, Ui.BLACK, Ui.WHITE, 1, 20));
+        bar.setPadding(dp(6), dp(2), dp(6), dp(2));
+        bar.addView(barButton("حفظ", new View.OnClickListener() {
             @Override public void onClick(View v) { recordPoint(); }
         }));
-        row.addView(makeButton("تشغيل", new View.OnClickListener() {
+        bar.addView(barButton("تشغيل", new View.OnClickListener() {
             @Override public void onClick(View v) { startRun(); }
         }));
-        row.addView(makeButton("مسح", new View.OnClickListener() {
+        bar.addView(barButton("مسح", new View.OnClickListener() {
             @Override public void onClick(View v) { clearPoints(); }
         }));
-        panel.addView(row);
+        bar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(6);
+        dotRoot.addView(bar, blp);
 
-        panelLp = new WindowManager.LayoutParams(
+        dotLp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
-        panelLp.gravity = Gravity.TOP | Gravity.LEFT;
-        panelLp.x = dp(120);
-        panelLp.y = dp(250);
+        dotLp.gravity = Gravity.TOP | Gravity.LEFT;
+        dotLp.x = Store.sp(this).getInt("dot_x", dp(120));
+        dotLp.y = Store.sp(this).getInt("dot_y", dp(300));
 
-        ball.setOnTouchListener(new View.OnTouchListener() {
+        dot.setOnTouchListener(new View.OnTouchListener() {
             float sx, sy;
             int ox, oy;
+            boolean moved;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
+                float dx = e.getRawX() - sx;
+                float dy = e.getRawY() - sy;
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
                         sx = e.getRawX();
                         sy = e.getRawY();
-                        ox = panelLp.x;
-                        oy = panelLp.y;
+                        ox = dotLp.x;
+                        oy = dotLp.y;
+                        moved = false;
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        panelLp.x = ox + (int) (e.getRawX() - sx);
-                        panelLp.y = oy + (int) (e.getRawY() - sy);
-                        wm.updateViewLayout(panel, panelLp);
-                        refreshInfo();
+                        if (!moved && Math.abs(dx) + Math.abs(dy) > dp(6)) moved = true;
+                        if (moved) {
+                            dotLp.x = ox + (int) dx;
+                            dotLp.y = oy + (int) dy;
+                            wm.updateViewLayout(dotRoot, dotLp);
+                            refreshInfo();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (moved) {
+                            Store.sp(ClickerService.this).edit()
+                                    .putInt("dot_x", dotLp.x).putInt("dot_y", dotLp.y).apply();
+                        } else {
+                            bar.setVisibility(bar.getVisibility() == View.VISIBLE
+                                    ? View.GONE : View.VISIBLE);
+                        }
                         return true;
                     default:
                         return true;
@@ -118,29 +141,25 @@ public class ClickerService extends AccessibilityService {
             }
         });
 
-        wm.addView(panel, panelLp);
+        wm.addView(dotRoot, dotLp);
         refreshInfo();
     }
 
-    private Button makeButton(String text, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextSize(11);
-        b.setAllCaps(false);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(dp(8), 0, dp(8), 0);
-        b.setOnClickListener(l);
-        return b;
+    private TextView barButton(String text, View.OnClickListener l) {
+        TextView t = Ui.label(this, text, 13, Ui.WHITE, true);
+        t.setPadding(dp(12), dp(9), dp(12), dp(9));
+        t.setClickable(true);
+        t.setOnClickListener(l);
+        t.setOnTouchListener(Ui.PRESS);
+        return t;
     }
 
-    private void buildStopButton() {
-        stopBtn = new Button(this);
-        stopBtn.setText("إيقاف");
-        stopBtn.setTextColor(Color.WHITE);
-        stopBtn.setBackgroundColor(Color.RED);
-        stopBtn.setVisibility(View.GONE);
-        stopBtn.setOnClickListener(new View.OnClickListener() {
+    private void buildStopPill() {
+        stopPill = Ui.label(this, "■  إيقاف", 14, Ui.WHITE, true);
+        stopPill.setBackground(Ui.box(this, Ui.BLACK, Ui.WHITE, 2, 22));
+        stopPill.setPadding(dp(20), dp(11), dp(20), dp(11));
+        stopPill.setVisibility(View.GONE);
+        stopPill.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { stopRun(); }
         });
 
@@ -151,71 +170,90 @@ public class ClickerService extends AccessibilityService {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         stopLp.gravity = Gravity.TOP | Gravity.RIGHT;
-        stopLp.x = dp(8);
-        stopLp.y = dp(60);
-        wm.addView(stopBtn, stopLp);
+        stopLp.x = dp(12);
+        stopLp.y = dp(70);
+        wm.addView(stopPill, stopLp);
     }
 
-    private int[] ballCenter() {
+    // ------------------------------------------------------------ logic
+
+    private int[] dotCenter() {
         int[] loc = new int[2];
-        ball.getLocationOnScreen(loc);
-        return new int[]{loc[0] + ball.getWidth() / 2, loc[1] + ball.getHeight() / 2};
+        dot.getLocationOnScreen(loc);
+        return new int[]{loc[0] + dot.getWidth() / 2, loc[1] + dot.getHeight() / 2};
     }
 
     private void refreshInfo() {
-        ball.post(new Runnable() {
+        dot.postDelayed(new Runnable() {
             @Override
             public void run() {
-                int[] c = ballCenter();
-                info.setText(c[0] + " , " + c[1] + "  |  " + points.size());
+                int[] c = dotCenter();
+                coords.setText("X " + c[0] + "   Y " + c[1]);
             }
-        });
+        }, 40);
+    }
+
+    void setOverlayVisible(boolean on) {
+        if (dotRoot == null) return;
+        dotRoot.setVisibility(on && !running ? View.VISIBLE : View.GONE);
+        if (on) refreshInfo();
     }
 
     private void recordPoint() {
-        int[] c = ballCenter();
-        points.add(c);
-        Toast.makeText(this, "نقطة " + points.size() + ": " + c[0] + " , " + c[1],
+        int[] c = dotCenter();
+        ArrayList<int[]> pts = Store.getPoints(this);
+        pts.add(c);
+        Store.setPoints(this, pts);
+        Toast.makeText(this, "نقطة " + pts.size() + ":  X " + c[0] + "  Y " + c[1],
                 Toast.LENGTH_SHORT).show();
-        refreshInfo();
     }
 
     private void clearPoints() {
-        points.clear();
-        Toast.makeText(this, "تم مسح النقط", Toast.LENGTH_SHORT).show();
-        refreshInfo();
+        Store.setPoints(this, new ArrayList<int[]>());
+        Toast.makeText(this, "تم مسح كل النقط", Toast.LENGTH_SHORT).show();
     }
 
-    private void startRun() {
-        if (points.isEmpty()) {
+    void startRun() {
+        runPoints = Store.getPoints(this);
+        if (runPoints.isEmpty()) {
             Toast.makeText(this, "سجّل نقطة الأول", Toast.LENGTH_SHORT).show();
             return;
         }
         running = true;
         index = 0;
-        panel.setVisibility(View.GONE);
-        stopBtn.setVisibility(View.VISIBLE);
+        cycles = 0;
+        bar.setVisibility(View.GONE);
+        dotRoot.setVisibility(View.GONE);
+        stopPill.setVisibility(View.VISIBLE);
         handler.post(stepRunnable);
     }
 
-    private void stopRun() {
+    void stopRun() {
         running = false;
         handler.removeCallbacksAndMessages(null);
-        stopBtn.setVisibility(View.GONE);
-        panel.setVisibility(View.VISIBLE);
-        refreshInfo();
+        stopPill.setVisibility(View.GONE);
+        setOverlayVisible(Store.overlayOn(this));
     }
 
     private final Runnable stepRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!running || points.isEmpty()) return;
-            int[] p = points.get(index % points.size());
-            index++;
+            if (!running || runPoints.isEmpty()) return;
+            int[] p = runPoints.get(index);
             tap(p[0], p[1]);
-            SharedPreferences prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE);
-            int delay = Math.max(200, prefs.getInt("delay_ms", 1000));
-            handler.postDelayed(this, delay);
+            index++;
+            if (index >= runPoints.size()) {
+                index = 0;
+                cycles++;
+                int rep = Store.repeats(ClickerService.this);
+                if (rep > 0 && cycles >= rep) {
+                    handler.postDelayed(new Runnable() {
+                        @Override public void run() { stopRun(); }
+                    }, 400);
+                    return;
+                }
+            }
+            handler.postDelayed(this, Store.delayMs(ClickerService.this));
         }
     };
 
@@ -223,7 +261,7 @@ public class ClickerService extends AccessibilityService {
         Path path = new Path();
         path.moveTo(x, y);
         GestureDescription.Builder b = new GestureDescription.Builder();
-        b.addStroke(new GestureDescription.StrokeDescription(path, 0, 50));
+        b.addStroke(new GestureDescription.StrokeDescription(path, 0, 60));
         dispatchGesture(b.build(), null, null);
     }
 
@@ -237,8 +275,9 @@ public class ClickerService extends AccessibilityService {
     public void onDestroy() {
         running = false;
         handler.removeCallbacksAndMessages(null);
-        try { if (panel != null) wm.removeView(panel); } catch (Exception ignored) { }
-        try { if (stopBtn != null) wm.removeView(stopBtn); } catch (Exception ignored) { }
+        instance = null;
+        try { if (dotRoot != null) wm.removeView(dotRoot); } catch (Exception ignored) { }
+        try { if (stopPill != null) wm.removeView(stopPill); } catch (Exception ignored) { }
         super.onDestroy();
     }
 }
